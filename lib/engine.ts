@@ -48,8 +48,9 @@ export function set(x: Ctx, r: number, name: string, v: string | number) {
 }
 export async function flush(x: Ctx) {
   const w = x.writes.splice(0), c = x.colors.splice(0);
-  await writeCells(x.tab, w);
-  await colorCells(x.gid, c);
+  if (!process.env.GOOGLE_SERVICE_ACCOUNT_JSON) return;
+  if (w.length) await writeCells(x.tab, w);
+  if (c.length) await colorCells(x.gid, c);
 }
 
 /* ---------- time zones ---------- */
@@ -205,7 +206,7 @@ export function scheduleNew(x: Ctx, state: State, isManual = false): number[] {
     // Permanent bounce check: if bounced here, in another sheet, or by reply status, never touch again
     const isBounced = stNorm === "bounced" || repSt.includes("bounced") || state.bouncedEmails.includes(email);
     if (isBounced) {
-      if (stNorm !== "bounced") set(x, r, "Status", "Bounced");
+      if (st !== "Bounced") set(x, r, "Status", "Bounced");
       if (get(x, r, "Due At")) set(x, r, "Due At", "");
       if (!state.bouncedEmails.includes(email)) state.bouncedEmails.push(email);
       seen[email] = 1;
@@ -374,7 +375,7 @@ export async function tick(force = false): Promise<string> {
 
           // Hard bounce blocker: never send follow-up or initial email to bounced leads
           if (stNorm === "bounced" || repSt.includes("bounced") || bouncedSet.has(em)) {
-            if (stNorm !== "bounced") set(x, r, "Status", "Bounced");
+            if (st !== "Bounced") set(x, r, "Status", "Bounced");
             if (get(x, r, "Due At")) set(x, r, "Due At", "");
             continue;
           }
