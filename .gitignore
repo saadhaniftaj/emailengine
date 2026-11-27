@@ -5,3 +5,4 @@ node_modules
 *.xlsx
 .DS_Store
 next-env.d.ts
+.test-dist

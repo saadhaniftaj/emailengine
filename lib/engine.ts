@@ -118,15 +118,18 @@ export const previewVars = () => ({ firstname: "Alex", companyname: "Sample Rese
 
 /* ---------- replies ---------- */
 const AUTO_SUBJ = /auto(matic)?[\s-]?(reply|response)|out of office|away from|vacation|\booo\b|automatische antwort|abwesenheit|r[ée]ponse automatique|absence|respuesta autom|fuera de la oficina|afwezig/i;
-const BOUNCE_SUBJ = /undeliver|delivery status|failure notice|returned mail|delivery has failed|couldn.t be delivered/i;
+const BOUNCE_SUBJ = /undeliver|delivery status|failure notice|returned mail|delivery has failed|couldn.t be delivered|mail delivery failed|address not found|recipient address rejected|message blocked|rejected|550|554|delivery incomplete/i;
+const BOUNCE_SENDER = /mailer-daemon|postmaster|bounce|auto-reply-reject|daemon/i;
 
 const isZohoAuth = (e: any) => /Zoho (401|token error|not connected|token refresh throttled)/.test(String(e?.message || e));
 
-async function scanReplies(ctxs: Ctx[], zoho: Zoho, state: State, days: number) {
+export async function scanReplies(ctxs: Ctx[], zoho: Zoho, state: State, days = 7) {
+  if (!state.bouncedEmails) state.bouncedEmails = [];
   const map: Record<string, { x: Ctx; r: number }> = {};
   for (const x of ctxs) for (let r = 1; r < x.rows.length; r++) {
-    const e = get(x, r, "Email").toLowerCase();
-    if (e && get(x, r, "Status") === "Awaiting Reply") map[e] = { x, r };
+    const e = get(x, r, "Email").toLowerCase().trim();
+    const st = (get(x, r, "Status") || "").trim().toLowerCase();
+    if (e && st === "awaiting reply") map[e] = { x, r };
   }
   if (!Object.keys(map).length) return;
   const msgs = await zoho.inbox(Date.now() - days * 86400000);
@@ -139,12 +142,20 @@ async function scanReplies(ctxs: Ctx[], zoho: Zoho, state: State, days: number) 
     const subj = String(m.subject || ""), summary = String(m.summary || "");
     if (!fe || fe === me) continue;
 
-    if (/mailer-daemon|postmaster/.test(fe) || BOUNCE_SUBJ.test(subj)) {
-      const text = (subj + " " + summary + " " + (await zoho.content(mid))).toLowerCase();
+    if (BOUNCE_SENDER.test(fe) || BOUNCE_SUBJ.test(subj)) {
+      const content = await zoho.content(mid).catch(() => "");
+      const text = (subj + " " + summary + " " + content).toLowerCase();
       for (let addr of text.match(/[^\s<>"'()]+@[^\s<>"'()]+\.[a-z]{2,}/g) || []) {
-        addr = addr.replace(/[.,;:]+$/, "");
+        addr = addr.replace(/[.,;:]+$/, "").trim().toLowerCase();
         const hit = map[addr];
-        if (hit) { mark(hit.x, hit.r, "Bounced", "BOUNCED", "#f4c7c3", m); delete map[addr]; }
+        if (hit) {
+          mark(hit.x, hit.r, "Bounced", "BOUNCED", "#f4c7c3", m);
+          set(hit.x, hit.r, "Due At", "");
+          delete map[addr];
+        }
+        if (addr && !state.bouncedEmails.includes(addr)) {
+          state.bouncedEmails.push(addr);
+        }
       }
       state.seen.push(mid);
       continue;
@@ -167,7 +178,7 @@ async function scanReplies(ctxs: Ctx[], zoho: Zoho, state: State, days: number) 
   state.seen = state.seen.slice(-600);
 }
 
-function mark(x: Ctx, r: number, status: string, label: string, hex: string, m: any, bold = false) {
+export function mark(x: Ctx, r: number, status: string, label: string, hex: string, m: any, bold = false) {
   set(x, r, "Status", status);
   set(x, r, "Due At", "");
   set(x, r, "Replied At", new Date(Number(m.receivedTime)).toISOString());
@@ -177,18 +188,34 @@ function mark(x: Ctx, r: number, status: string, label: string, hex: string, m: 
 }
 
 /* ---------- scheduling ---------- */
-function scheduleNew(x: Ctx, state: State, isManual = false): number[] {
+export function scheduleNew(x: Ctx, state: State, isManual = false): number[] {
+  if (!state.bouncedEmails) state.bouncedEmails = [];
   const fresh: number[] = []; // rows needing a (re)staggered send slot
   const staggerFrom = state.staggerFrom || Date.now();
   const seen: Record<string, 1> = {};
   const dl = x.cfg.delays;
   const startRow = x.cfg.startRow || 0; // rows at or below this index are old leads
   for (let r = 1; r < x.rows.length; r++) {
-    const email = get(x, r, "Email").toLowerCase();
+    const email = get(x, r, "Email").toLowerCase().trim();
     if (!email) continue;
-    let st = get(x, r, "Status");
-    // "Bounced" is NOT in this list — if user edits the email and clears Status, it retries
-    if (["Needs Review", "Duplicate", "Responded", "No Response"].includes(st)) { seen[email] = 1; continue; }
+    let st = (get(x, r, "Status") || "").trim();
+    const stNorm = st.toLowerCase();
+    const repSt = (get(x, r, "Reply Status") || "").toLowerCase().trim();
+
+    // Permanent bounce check: if bounced here, in another sheet, or by reply status, never touch again
+    const isBounced = stNorm === "bounced" || repSt.includes("bounced") || state.bouncedEmails.includes(email);
+    if (isBounced) {
+      if (stNorm !== "bounced") set(x, r, "Status", "Bounced");
+      if (get(x, r, "Due At")) set(x, r, "Due At", "");
+      if (!state.bouncedEmails.includes(email)) state.bouncedEmails.push(email);
+      seen[email] = 1;
+      continue;
+    }
+
+    if (["needs review", "duplicate", "responded", "no response", "bounced"].includes(stNorm)) {
+      seen[email] = 1;
+      continue;
+    }
     if (seen[email]) { set(x, r, "Status", "Duplicate"); continue; }
     seen[email] = 1;
     const dueAt = get(x, r, "Due At");
@@ -286,7 +313,7 @@ export async function tick(force = false): Promise<string> {
   }
   // reply scan hits Zoho, so do it at most every 5 minutes (not on every 1-minute tick)
   const scanDue = force || !state.lastScan || Date.now() - state.lastScan >= 5 * 60000;
-  try { if (scanDue) { await scanReplies(ctxs, zoho, state, 2); state.lastScan = Date.now(); } }
+  try { if (scanDue) { await scanReplies(ctxs, zoho, state, 7); state.lastScan = Date.now(); } }
   catch (err: any) { if (isZohoAuth(err)) { state.zohoError = String(err.message).slice(0, 200); await saveKey("state", state); } }
   for (const x of ctxs) await flush(x);
 
@@ -314,6 +341,23 @@ export async function tick(force = false): Promise<string> {
     assignSlots(freshAll, state);
     for (const x of ctxs) await flush(x);
 
+    // Build comprehensive cross-pipeline bounce set
+    const bouncedSet = new Set<string>((state.bouncedEmails || []).map((e: string) => e.toLowerCase().trim()));
+    for (const x of ctxs) {
+      for (let r = 1; r < x.rows.length; r++) {
+        const em = get(x, r, "Email").toLowerCase().trim();
+        const st = (get(x, r, "Status") || "").toLowerCase().trim();
+        const repSt = (get(x, r, "Reply Status") || "").toLowerCase().trim();
+        if (em && (st === "bounced" || repSt.includes("bounced"))) {
+          bouncedSet.add(em);
+          if (!state.bouncedEmails?.includes(em)) {
+            state.bouncedEmails = state.bouncedEmails || [];
+            state.bouncedEmails.push(em);
+          }
+        }
+      }
+    }
+
     const sent: string[] = [];
     for (let n = 0; n < MAX_PER_TICK && Date.now() - t0 < 35000; n++) {
       const cur = new Date();
@@ -323,7 +367,19 @@ export async function tick(force = false): Promise<string> {
         if (x.cfg.paused) continue;
         if (state.stamps.filter((s) => s.p === x.p.id).length >= x.cfg.cap) continue;
         for (let r = 1; r < x.rows.length; r++) {
-          const st = get(x, r, "Status"), dueS = get(x, r, "Due At");
+          const em = get(x, r, "Email").toLowerCase().trim();
+          const st = (get(x, r, "Status") || "").trim();
+          const stNorm = st.toLowerCase();
+          const repSt = (get(x, r, "Reply Status") || "").toLowerCase().trim();
+
+          // Hard bounce blocker: never send follow-up or initial email to bounced leads
+          if (stNorm === "bounced" || repSt.includes("bounced") || bouncedSet.has(em)) {
+            if (stNorm !== "bounced") set(x, r, "Status", "Bounced");
+            if (get(x, r, "Due At")) set(x, r, "Due At", "");
+            continue;
+          }
+
+          const dueS = get(x, r, "Due At");
           if (!dueS || (st !== "Not Sent" && st !== "Awaiting Reply")) continue;
           const due = new Date(dueS).getTime();
           if (due > cur.getTime()) continue;
@@ -366,8 +422,17 @@ export async function tick(force = false): Promise<string> {
 }
 
 
-async function sendOne(x: Ctx, r: number, zoho: Zoho, g: GlobalCfg, state: State, isManual = false) {
-  const email = get(x, r, "Email");
+export async function sendOne(x: Ctx, r: number, zoho: Zoho, g: GlobalCfg, state: State, isManual = false) {
+  const email = get(x, r, "Email").toLowerCase().trim();
+  const st = (get(x, r, "Status") || "").trim().toLowerCase();
+  const repSt = (get(x, r, "Reply Status") || "").trim().toLowerCase();
+  const isBounced = st === "bounced" || repSt.includes("bounced") || (state.bouncedEmails || []).includes(email);
+  if (isBounced) {
+    set(x, r, "Status", "Bounced");
+    set(x, r, "Due At", "");
+    await flush(x);
+    return `skipped bounced email: ${email}`;
+  }
   const step = isManual || get(x, r, "Status") === "Not Sent" ? 0 : Number(get(x, r, "Follow-ups Sent") || 0) + 1;
   const tpl = x.cfg.templates[step];
   if (!tpl) { set(x, r, "Status", "No Response"); set(x, r, "Due At", ""); await flush(x); return "no template"; }
@@ -410,15 +475,24 @@ async function sendOne(x: Ctx, r: number, zoho: Zoho, g: GlobalCfg, state: State
  * "Send one now": strictly the LATEST entry (last row with an email) of every ACTIVE
  * (not paused) pipeline gets its initial email. Never sends follow-ups, never picks older rows.
  */
-async function sendLatest(ctxs: Ctx[], zoho: Zoho, g: GlobalCfg, state: State): Promise<string> {
+export async function sendLatest(ctxs: Ctx[], zoho: Zoho, g: GlobalCfg, state: State): Promise<string> {
   const out: string[] = [];
   for (const x of ctxs) {
     if (x.cfg.paused) { out.push(`${x.p.label}: paused, skipped`); continue; }
     let r = -1;
     for (let i = x.rows.length - 1; i >= 1; i--) if (get(x, i, "Email")) { r = i; break; }
     if (r < 0) { out.push(`${x.p.label}: no entries`); continue; }
-    const email = get(x, r, "Email");
-    const st = get(x, r, "Status");
+    const email = get(x, r, "Email").toLowerCase().trim();
+    const st = (get(x, r, "Status") || "").trim();
+    const stNorm = st.toLowerCase();
+    const repSt = (get(x, r, "Reply Status") || "").toLowerCase().trim();
+    if (stNorm === "bounced" || repSt.includes("bounced") || (state.bouncedEmails || []).includes(email)) {
+      set(x, r, "Status", "Bounced");
+      set(x, r, "Due At", "");
+      await flush(x);
+      out.push(`${x.p.label}: latest entry ${email} has bounced, skipped`);
+      continue;
+    }
     if (st && st !== "Not Sent") { out.push(`${x.p.label}: latest entry ${email} already handled (${st}), nothing sent`); continue; }
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email) || !firstName(get(x, r, "Name")) || !get(x, r, "Company")) {
       set(x, r, "Status", "Needs Review"); set(x, r, "Notes", "Missing name, email or company"); await flush(x);

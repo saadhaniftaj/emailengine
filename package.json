@@ -5,7 +5,8 @@
   "scripts": {
     "dev": "next dev",
     "build": "next build",
-    "start": "next start"
+    "start": "next start",
+    "test": "tsc tests/bounce.test.ts lib/engine.ts lib/config.ts lib/sheets.ts lib/zoho.ts --outDir .test-dist --module commonjs --target es2020 --moduleResolution node --esModuleInterop true --skipLibCheck true && node --test .test-dist/tests/bounce.test.js"
   },
   "dependencies": {
     "googleapis": "^144.0.0",

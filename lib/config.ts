@@ -30,7 +30,7 @@ export type GlobalCfg = {
   breakChance: number;
 };
 export type SentStamp = { t: number; p: string };
-export type State = { nextAllowed: number; stamps: SentStamp[]; seen: string[]; rrIndex: number; lastCompany: string; companyLast: Record<string, number>; slotCursor?: number; staggerFrom?: number; lastTick?: number; lastSentAt?: number; batchTotal?: number; batchSent?: number; batchStart?: number; batchEnd?: number; zohoError?: string; lastScan?: number; busyUntil?: number };
+export type State = { nextAllowed: number; stamps: SentStamp[]; seen: string[]; rrIndex: number; lastCompany: string; companyLast: Record<string, number>; slotCursor?: number; staggerFrom?: number; lastTick?: number; lastSentAt?: number; batchTotal?: number; batchSent?: number; batchStart?: number; batchEnd?: number; zohoError?: string; lastScan?: number; busyUntil?: number; bouncedEmails?: string[] };
 export type ZohoState = { refresh?: string; accountId?: string; inboxId?: string };
 
 export const DEFAULT_TEMPLATES: Template[] = [
@@ -76,7 +76,7 @@ export const DEFAULT_GLOBAL: GlobalCfg = {
   maxGap: 14,
   breakChance: 0.1,
 };
-export const DEFAULT_STATE: State = { nextAllowed: 0, stamps: [], seen: [], rrIndex: 0, lastCompany: "", companyLast: {} };
+export const DEFAULT_STATE: State = { nextAllowed: 0, stamps: [], seen: [], rrIndex: 0, lastCompany: "", companyLast: {}, bouncedEmails: [] };
 
 /** key/value store living in a hidden-ish tab of the main sheet. */
 export async function loadConfig(): Promise<Record<string, string>> {
