@@ -3,8 +3,8 @@ import assert from "node:assert";
 import {
   Ctx, norm, get, set,
   scheduleNew, sendOne, sendLatest, scanReplies, mark
-} from "../lib/engine.ts";
-import { State, GlobalCfg } from "../lib/config.ts";
+} from "../lib/engine";
+import { State, GlobalCfg } from "../lib/config";
 
 function makeCtx(rows: string[][]): Ctx {
   const header = [
