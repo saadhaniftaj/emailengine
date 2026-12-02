@@ -96,6 +96,13 @@ export function inWindow(now: Date, loc: string, startH: number, endH: number) {
   return !weekend && h >= startH && h < endH;
 }
 
+// Follow-ups only go out during the receiver's local business hours (9-17, Mon-Fri; Sun-Thu for Gulf),
+// even if the pipeline window is wider. Never wider than the pipeline's own window.
+export const FOLLOWUP_START_H = 9, FOLLOWUP_END_H = 17;
+export function followupWindowOk(now: Date, loc: string, startH: number, endH: number) {
+  return inWindow(now, loc || "", Math.max(startH, FOLLOWUP_START_H), Math.min(endH, FOLLOWUP_END_H));
+}
+
 /* ---------- templating ---------- */
 export function firstName(n: string) {
   const f = String(n || "").trim().replace(/^(dr|mr|mrs|ms|prof)\.?\s+/i, "").split(/\s+/)[0];
@@ -388,7 +395,7 @@ export async function tick(force = false): Promise<string> {
           // follow-ups keep the global gap timer; scheduled first emails are already spaced by their slots
           if (!step0 && cur.getTime() < state.nextAllowed) continue;
           const loc = get(x, r, "Location");
-          if (loc && !inWindow(cur, loc, x.cfg.startH, x.cfg.endH)) continue;
+          if (step0 ? (loc && !inWindow(cur, loc, x.cfg.startH, x.cfg.endH)) : !followupWindowOk(cur, loc, x.cfg.startH, x.cfg.endH)) continue;
           const co = norm(get(x, r, "Company"));
           if (co && cur.getTime() - ((state.companyLast || {})[co] || 0) < COMPANY_COOLDOWN_MS) continue;
           elig.push({ x, r, co, due, step0 });

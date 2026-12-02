@@ -187,3 +187,16 @@ test("cross-pipeline bounce safety: bounce in Market Research blocks follow-up i
   assert.strictEqual(get(consultCtx, 1, "Status"), "Bounced", "Consultancy row must be marked Bounced");
   assert.strictEqual(get(consultCtx, 1, "Due At"), "", "Due At must be wiped in Consultancy");
 });
+
+import { followupWindowOk } from "../lib/engine";
+test("follow-ups only in receiver's local business hours", () => {
+  // 2026-12-02 (Wed). 14:00 UTC = 14:00 London, 09:00 New York, 18:00 Dubai
+  const t = new Date("2026-12-02T14:00:00Z");
+  assert.equal(followupWindowOk(t, "UK", 0, 24), true);
+  assert.equal(followupWindowOk(t, "United States", 0, 24), true);
+  assert.equal(followupWindowOk(t, "UAE", 0, 24), false);
+  const night = new Date("2026-12-02T02:00:00Z"); // 02:00 London
+  assert.equal(followupWindowOk(night, "UK", 0, 24), false);
+  const sat = new Date("2026-12-05T14:00:00Z");
+  assert.equal(followupWindowOk(sat, "UK", 0, 24), false);
+});
